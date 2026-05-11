@@ -174,19 +174,19 @@ export class PlatformRunner {
 			return;
 		}
 
-		// If vacuum is running with no errors, clear any previous errors and skip dock processing
+		// Vacuum has no error. Clear any previous error state and proceed to dock processing.
+		// We must reset operationalState off Error (if currently Error); otherwise Matter controllers
+		// like Apple Home see operationalError=NoError but operationalState=Error and treat the
+		// accessory as unresponsive, eventually decommissioning it.
 		if (currentOperationState === RvcOperationalState.OperationalState.Running) {
 			this.platform.log.debug('Vacuum running without errors, clearing error state.');
-			await robot.updateAttribute(
-				RvcOperationalState.Cluster.id,
-				'operationalError',
-				{ errorStateId: RvcOperationalState.ErrorState.NoError },
-				this.platform.log,
-			);
+			await this.clearMatterError(robot, currentOperationState);
 			return;
 		}
 
 		if (!this.platform.configManager.includeDockStationStatus) {
+			// Even without dock processing, ensure we drop out of Error when the vacuum error clears.
+			await this.clearMatterError(robot, currentOperationState);
 			return;
 		}
 
@@ -212,12 +212,7 @@ export class PlatformRunner {
 				);
 			} else {
 				this.platform.log.debug('No docking station errors detected.');
-				await robot.updateAttribute(
-					RvcOperationalState.Cluster.id,
-					'operationalError',
-					{ errorStateId: RvcOperationalState.ErrorState.NoError },
-					this.platform.log,
-				);
+				await this.clearMatterError(robot, currentOperationState);
 			}
 			return;
 		}
@@ -234,12 +229,7 @@ export class PlatformRunner {
 				);
 			} else {
 				this.platform.log.debug('No docking station errors detected.');
-				await robot.updateAttribute(
-					RvcOperationalState.Cluster.id,
-					'operationalError',
-					{ errorStateId: RvcOperationalState.ErrorState.NoError },
-					this.platform.log,
-				);
+				await this.clearMatterError(robot, currentOperationState);
 			}
 
 			return;
@@ -247,12 +237,41 @@ export class PlatformRunner {
 
 		// No errors detected and no dock station processing
 		this.platform.log.debug('No errors detected, clearing operational error state.');
+		await this.clearMatterError(robot, currentOperationState);
+	}
+
+	/**
+	 * Clear the Matter operationalError attribute and, if the cluster was stuck in the Error
+	 * operational state, reset it to Stopped so the device is no longer reported as in error.
+	 * The next StatusChangeMessage will refine operationalState to the correct value
+	 * (Docked / Charging / Running / etc.) within a polling interval.
+	 *
+	 * Background: previously the clear paths only wrote operationalError=NoError but left
+	 * operationalState=Error, which left the RVC cluster in an inconsistent state. Apple Home
+	 * treated the accessory as unresponsive and eventually removed it from the fabric, requiring
+	 * the user to re-pair.
+	 */
+	private async clearMatterError(
+		robot: RoborockVacuumCleaner,
+		currentOperationState: RvcOperationalState.OperationalState,
+	): Promise<void> {
 		await robot.updateAttribute(
 			RvcOperationalState.Cluster.id,
 			'operationalError',
 			{ errorStateId: RvcOperationalState.ErrorState.NoError },
 			this.platform.log,
 		);
+		if (currentOperationState === RvcOperationalState.OperationalState.Error) {
+			this.platform.log.debug(
+				'Resetting operationalState from Error to Stopped; next status update will refine it.',
+			);
+			await robot.updateAttribute(
+				RvcOperationalState.Cluster.id,
+				'operationalState',
+				RvcOperationalState.OperationalState.Stopped,
+				this.platform.log,
+			);
+		}
 	}
 
 	/**

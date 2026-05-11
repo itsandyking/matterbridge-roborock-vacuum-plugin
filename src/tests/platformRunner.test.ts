@@ -922,6 +922,60 @@ describe('PlatformRunner.updateRobotWithPayload', () => {
 		// expect(robot.updateAttribute).toHaveBeenCalledWith(RvcOperationalState.Cluster.id, 'operationalError', { errorStateId: RvcOperationalState.ErrorState.NoError }, mockLogger);
 	});
 
+	it('should reset operationalState off Error when vacuum error clears (was stuck after obstruction)', async () => {
+		// Regression: previously the clear paths only wrote operationalError=NoError but left
+		// operationalState=Error, which caused Apple Home to decommission the accessory.
+		vi.mocked(robot.getAttribute).mockReturnValue(RvcOperationalState.OperationalState.Error);
+		const errorMessage: DeviceErrorMessage = {
+			duid: 'test-duid',
+			vacuumErrorCode: VacuumErrorCode.None,
+			dockErrorCode: DockErrorCode.None,
+			dockStationStatus: undefined,
+		};
+		const payload: MessagePayload = { type: NotifyMessageTypes.ErrorOccurred, data: errorMessage };
+
+		await runner.updateRobotWithPayload(payload);
+
+		expect(robot.updateAttribute).toHaveBeenCalledWith(
+			RvcOperationalState.Cluster.id,
+			'operationalError',
+			{ errorStateId: RvcOperationalState.ErrorState.NoError },
+			mockLogger,
+		);
+		expect(robot.updateAttribute).toHaveBeenCalledWith(
+			RvcOperationalState.Cluster.id,
+			'operationalState',
+			RvcOperationalState.OperationalState.Stopped,
+			mockLogger,
+		);
+	});
+
+	it('should NOT reset operationalState when error clears but cluster was not in Error state', async () => {
+		vi.mocked(robot.getAttribute).mockReturnValue(RvcOperationalState.OperationalState.Docked);
+		const errorMessage: DeviceErrorMessage = {
+			duid: 'test-duid',
+			vacuumErrorCode: VacuumErrorCode.None,
+			dockErrorCode: DockErrorCode.None,
+			dockStationStatus: undefined,
+		};
+		const payload: MessagePayload = { type: NotifyMessageTypes.ErrorOccurred, data: errorMessage };
+
+		await runner.updateRobotWithPayload(payload);
+
+		expect(robot.updateAttribute).toHaveBeenCalledWith(
+			RvcOperationalState.Cluster.id,
+			'operationalError',
+			{ errorStateId: RvcOperationalState.ErrorState.NoError },
+			mockLogger,
+		);
+		expect(robot.updateAttribute).not.toHaveBeenCalledWith(
+			RvcOperationalState.Cluster.id,
+			'operationalState',
+			expect.anything(),
+			mockLogger,
+		);
+	});
+
 	it('should not update battery charge state when battery level is missing', async () => {
 		const batteryMessage = new BatteryMessage('test-duid', asType<number>(undefined), 1, OperationStatusCode.Charging);
 		const payload: MessagePayload = { type: NotifyMessageTypes.BatteryUpdate, data: batteryMessage };
